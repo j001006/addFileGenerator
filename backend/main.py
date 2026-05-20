@@ -155,6 +155,12 @@ except Exception as e:
     print(f"[WARN] meeting_report_api import failed: {e}")
 
 try:
+    from hwp_template_report_api import router as hwp_template_report_router
+except Exception as e:
+    hwp_template_report_router = None
+    print(f"[WARN] hwp_template_report_api import failed: {e}")
+
+try:
     from chak_runtime_api import app as chak_runtime_app
 except Exception as e:
     chak_runtime_app = None
@@ -316,6 +322,9 @@ if document_router is not None:
 
 if meeting_report_router is not None:
     app.include_router(meeting_report_router)
+
+if hwp_template_report_router is not None:
+    app.include_router(hwp_template_report_router)
 
 # chak_runtime_app의 meeting/session, library/global, ai/chat 라우트 병합
 if chak_runtime_app is not None:

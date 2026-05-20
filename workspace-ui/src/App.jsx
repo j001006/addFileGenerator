@@ -295,10 +295,8 @@ export default function App() {
 
           {activeView === 'analysis' && (
             <MeetingReportView
-              roomName={selectedRoomName}
-              sessionId={reportSessionId}
-              useWebSearch={useWebSearch}
-              setUseWebSearch={setUseWebSearch}
+              sessionId={reportSessionId || currentSessionId}
+              roomName={selectedRoomName || sessionData?.roomName || sessionData?.room_name}
             />
           )}
 

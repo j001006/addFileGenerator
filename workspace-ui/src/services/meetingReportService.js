@@ -39,11 +39,11 @@ export async function uploadAudioForMeetingReport(file, options = {}) {
   }
 
   const formData = new FormData()
-
-  formData.append('file', file)
-  formData.append('stt_model', options.sttModel || 'medium')
-  formData.append('language', options.language || 'ko')
-  formData.append('room_name', roomName)
+  formData.append('template', templateFile)
+  formData.append('sessionId', sessionId)
+  formData.append('roomName', roomName || '')
+  formData.append('outputFormat', outputFormat || 'hwp')
+  formData.append('useLlmFieldDetection', 'true')
 
   // 기본값 0: 업로드 request에서는 STT만 하고,
   // 분석 화면 진입 시 /meeting-report/{sessionId} 또는 regenerate에서 qwen/gemma 분석 생성
@@ -128,4 +128,63 @@ export async function logMeetingAIEvent({
     },
     'AI 사용 기록 저장 실패',
   )
+}
+
+export async function downloadMeetingReportHwp({
+  sessionId,
+  roomName,
+  templateFile,
+  outputFormat = 'hwp',
+}) {
+  if (!sessionId) {
+    throw new Error('sessionId가 없습니다.')
+  }
+
+  if (!templateFile) {
+    throw new Error('HWP 회의록 양식 파일을 먼저 선택하세요.')
+  }
+
+  const formData = new FormData()
+  formData.append('template', templateFile)
+  formData.append('session_id', sessionId)
+  formData.append('room_name', roomName || '')
+  formData.append('output_format', outputFormat)
+
+  const res = await fetch(
+    `${API_BASE_URL}/meeting-report-template/generate`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    },
+  )
+
+  if (!res.ok) {
+    let message = 'HWP 회의록 생성 실패'
+    try {
+      const data = await res.json()
+      message = data?.detail || data?.message || message
+    } catch {
+      // binary 응답이 아니거나 JSON 파싱 실패 시 기본 메시지 사용
+    }
+    throw new Error(message)
+  }
+
+  const blob = await res.blob()
+
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const filenameMatch = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^"]+)"?/)
+
+  const filename = filenameMatch
+    ? decodeURIComponent(filenameMatch[1] || filenameMatch[2])
+    : `meeting_report_${sessionId}.hwp`
+
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.URL.revokeObjectURL(url)
 }

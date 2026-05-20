@@ -85,6 +85,7 @@ def truthy(value) -> bool:
 def get_conn():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
+    ensure_existing_table_schema(conn)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -513,7 +514,86 @@ def save_session(title: str, meeting_type: str = 'uploaded_audio', room_name: st
     conn.close()
     return session_id
 
+def ensure_existing_table_schema(conn):
+    """
+    이미 생성된 기존 SQLite 테이블에 최신 코드에서 필요한 컬럼이 없으면 자동 추가한다.
+    CREATE TABLE IF NOT EXISTS는 기존 테이블 구조를 바꾸지 못하므로 ALTER TABLE이 필요하다.
+    """
 
+    def table_exists(table_name: str) -> bool:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,)
+        ).fetchone()
+        return row is not None
+
+    def get_columns(table_name: str):
+        return {
+            row[1]
+            for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        }
+
+    def add_missing_columns(table_name: str, required_columns: dict):
+        if not table_exists(table_name):
+            return
+
+        existing_columns = get_columns(table_name)
+
+        for column_name, column_def in required_columns.items():
+            if column_name not in existing_columns:
+                conn.execute(
+                    f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}"
+                )
+                print(f"[DB MIGRATION] {table_name}.{column_name} 컬럼 추가 완료")
+
+    try:
+        add_missing_columns("library_items", {
+            "session_id": "TEXT DEFAULT ''",
+            "scope": "TEXT DEFAULT 'session'",
+            "bucket": "TEXT DEFAULT ''",
+            "kind": "TEXT DEFAULT ''",
+            "name": "TEXT DEFAULT ''",
+            "file_path": "TEXT DEFAULT ''",
+            "text_content": "TEXT DEFAULT ''",
+            "preview_line": "TEXT DEFAULT ''",
+            "created_at": "TEXT DEFAULT ''",
+            "room_name": "TEXT DEFAULT 'default_room'",
+            "created_by": "TEXT DEFAULT ''",
+        })
+
+        add_missing_columns("meeting_report_cache", {
+            "room_name": "TEXT DEFAULT 'default_room'",
+            "output_dir": "TEXT DEFAULT ''",
+            "final_summary_path": "TEXT DEFAULT ''",
+            "todo_json_path": "TEXT DEFAULT ''",
+            "todo_markdown_path": "TEXT DEFAULT ''",
+            "transcript_path": "TEXT DEFAULT ''",
+        })
+
+        add_missing_columns("meeting_sessions", {
+            "room_name": "TEXT DEFAULT 'default_room'",
+            "meeting_time": "TEXT DEFAULT ''",
+            "keywords": "TEXT DEFAULT ''",
+            "meeting_type": "TEXT DEFAULT 'general'",
+            "realtime_recording_enabled": "INTEGER DEFAULT 1",
+            "stopped_at": "TEXT DEFAULT ''",
+            "status": "TEXT DEFAULT 'live'",
+            "created_by": "TEXT DEFAULT ''",
+        })
+
+        add_missing_columns("transcript_lines", {
+            "room_name": "TEXT DEFAULT 'default_room'",
+            "speaker": "TEXT DEFAULT '익명1'",
+            "speaker_id": "TEXT DEFAULT ''",
+            "source": "TEXT DEFAULT 'whisper'",
+            "created_at": "TEXT DEFAULT ''",
+        })
+
+        conn.commit()
+
+    except Exception as e:
+        print(f"[WARN] 기존 DB 스키마 보정 실패: {e}")
+        
 def save_library_item(session_id: str, bucket: str, kind: str, name: str, file_path: str, text_content: str, room_name: str = 'default_room', created_by: Optional[str] = None):
     ensure_report_tables()
     item_id = str(uuid.uuid4())
@@ -536,27 +616,57 @@ def read_session(session_id: str):
 
 
 def read_transcript_text(session_id: str):
+    ensure_report_tables()
+
+    # 1. 현재 실제 저장 위치: meeting_app.sqlite3의 transcript_lines 먼저 읽기
+    conn = get_conn()
+    rows = conn.execute('''
+        SELECT start_sec, end_sec, speaker, text
+        FROM transcript_lines
+        WHERE session_id = ?
+        ORDER BY start_sec ASC, end_sec ASC, created_at ASC
+    ''', (session_id,)).fetchall()
+    conn.close()
+
+    if rows:
+        lines = []
+        for r in rows:
+            start = format_sec(r['start_sec'])
+            end = format_sec(r['end_sec'])
+            speaker = r['speaker'] or '익명1'
+            text = r['text'] or ''
+            if text.strip():
+                lines.append(f'[{start}~{end}] {speaker}: {text.strip()}')
+
+        if lines:
+            return '\n'.join(lines)
+
+    # 2. 예전 구조 fallback: live_recordings.sqlite3
     try:
         live_text = read_live_transcript_text_by_session_id(session_id)
         if live_text and live_text.strip():
             return live_text
     except Exception:
         pass
+
+    # 3. library_items fallback
     conn = get_conn()
     rows = conn.execute('''
         SELECT text_content, preview_line
         FROM library_items
-        WHERE session_id = ? AND bucket IN ('live_recordings', 'post_meeting_recordings')
+        WHERE session_id = ?
+          AND bucket IN ('live_recordings', 'post_meeting_recordings')
         ORDER BY created_at ASC
     ''', (session_id,)).fetchall()
     conn.close()
+
     texts = []
     for r in rows:
         t = r['text_content'] or r['preview_line'] or ''
         if t.strip():
             texts.append(t.strip())
-    return '\n'.join(texts)
 
+    return '\n'.join(texts)
 
 def read_library_items_for_session(session_id: str):
     conn = get_conn()

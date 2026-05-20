@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Bot, Clock, FileText, Loader2, Network, RefreshCw, Sparkles } from 'lucide-react'
-import { getMeetingReport, regenerateMeetingReport, getMeetingTranscript } from '../services/meetingReportService'
+import {
+  getMeetingReport,
+  regenerateMeetingReport,
+  getMeetingTranscript,
+  downloadMeetingReportHwp,
+} from '../services/meetingReportService'
 import Mindmap from './Mindmap'
 
 function formatSec(sec = 0) {
@@ -14,7 +19,7 @@ function formatSec(sec = 0) {
 
 const colors = ['bg-violet-500', 'bg-blue-500', 'bg-emerald-500', 'bg-amber-500', 'bg-pink-500', 'bg-cyan-500']
 
-export default function MeetingReportView({ sessionId }) {
+export default function MeetingReportView({ sessionId, roomName }) {
   const [report, setReport] = useState(null)
   const [transcript, setTranscript] = useState(null)
   const [selectedBlock, setSelectedBlock] = useState(null)
@@ -23,6 +28,9 @@ export default function MeetingReportView({ sessionId }) {
   const [isLoading, setIsLoading] = useState(false)
   const [isRegenerating, setIsRegenerating] = useState(false)
   const [errorText, setErrorText] = useState('')
+  const [templateFile, setTemplateFile] = useState(null)
+  const [isDownloadingHwp, setIsDownloadingHwp] = useState(false)
+  const [hwpErrorText, setHwpErrorText] = useState('')
 
   const totalSec = Math.max(1, report?.totalSec || 1)
 
@@ -71,6 +79,34 @@ export default function MeetingReportView({ sessionId }) {
       setErrorText(e.message)
     } finally {
       setIsRegenerating(false)
+    }
+  }
+
+  const handleDownloadHwp = async () => {
+    if (!sessionId) {
+      setHwpErrorText('sessionId가 없습니다.')
+      return
+    }
+
+    if (!templateFile) {
+      setHwpErrorText('회의요약본 HWP 양식 파일을 먼저 선택하세요.')
+      return
+    }
+
+    setIsDownloadingHwp(true)
+    setHwpErrorText('')
+
+    try {
+      await downloadMeetingReportHwp({
+        sessionId,
+        roomName,
+        templateFile,
+        outputFormat: 'hwp',
+      })
+    } catch (e) {
+      setHwpErrorText(e.message || 'HWP 회의록 다운로드 실패')
+    } finally {
+      setIsDownloadingHwp(false)
     }
   }
 
@@ -260,7 +296,64 @@ export default function MeetingReportView({ sessionId }) {
                 <h3 className="text-lg font-bold text-gray-900">회의록 정리</h3>
               </div>
               <pre className="whitespace-pre-wrap text-sm leading-7 text-gray-700 bg-gray-50 rounded-2xl border border-gray-200 p-4 max-h-[520px] overflow-y-auto">
-                {report.minutesMarkdown}
+                  <div className="mt-6 rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
+    <div className="flex items-center justify-between gap-3">
+      <div>
+        <h3 className="text-lg font-bold text-gray-900">회의록 정리</h3>
+        <p className="text-sm text-gray-500">
+          기본 회의록은 텍스트로 표시되고, 필요한 경우에만 HWP 양식으로 다운로드할 수 있습니다.
+        </p>
+      </div>
+    </div>
+
+    <div className="mt-4 whitespace-pre-wrap rounded-2xl bg-gray-50 p-4 text-sm leading-7 text-gray-800">
+      {report.minutesMarkdown || '생성된 회의록 내용이 없습니다.'}
+    </div>
+
+    <div className="mt-5 rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-4">
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div>
+          <p className="font-semibold text-gray-800">HWP 양식 다운로드</p>
+          <p className="text-sm text-gray-500">
+            회사/기관에서 제공한 회의요약본 HWP 양식을 선택한 뒤 다운로드하세요.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2 md:flex-row md:items-center">
+          <input
+            type="file"
+            accept=".hwp,.hwpx"
+            onChange={(e) => {
+              setTemplateFile(e.target.files?.[0] || null)
+              setHwpErrorText('')
+            }}
+            className="block w-full text-sm text-gray-700 file:mr-3 file:rounded-xl file:border-0 file:bg-gray-900 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white hover:file:bg-gray-700"
+          />
+
+          <button
+            type="button"
+            onClick={handleDownloadHwp}
+            disabled={isDownloadingHwp}
+            className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isDownloadingHwp ? 'HWP 생성 중...' : 'HWP 다운로드'}
+          </button>
+        </div>
+      </div>
+
+      {templateFile && (
+        <p className="mt-3 text-sm text-gray-600">
+          선택된 양식: {templateFile.name}
+        </p>
+      )}
+
+      {hwpErrorText && (
+        <p className="mt-3 text-sm font-medium text-red-600">
+          {hwpErrorText}
+        </p>
+      )}
+    </div>
+  </div>
               </pre>
             </div>
 
