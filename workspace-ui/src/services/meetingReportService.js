@@ -39,18 +39,15 @@ export async function uploadAudioForMeetingReport(file, options = {}) {
   }
 
   const formData = new FormData()
-  formData.append('template', templateFile)
-  formData.append('sessionId', sessionId)
-  formData.append('roomName', roomName || '')
-  formData.append('outputFormat', outputFormat || 'hwp')
-  formData.append('useLlmFieldDetection', 'true')
-
-  // 기본값 0: 업로드 request에서는 STT만 하고,
-  // 분석 화면 진입 시 /meeting-report/{sessionId} 또는 regenerate에서 qwen/gemma 분석 생성
+  formData.append('file', file)
+  formData.append('room_name', roomName)
+  formData.append('stt_model', options.sttModel || 'medium')
+  formData.append('language', options.language || 'ko')
   formData.append('analyze_after', options.analyzeAfter ? '1' : '0')
-
-  // pyannote/Hugging Face diarization 옵션. 기본 OFF.
-  formData.append('diarization_enabled', normalizeBool(options.diarizationEnabled) ? '1' : '0')
+  formData.append(
+    'diarization_enabled',
+    normalizeBool(options.diarizationEnabled) ? '1' : '0',
+  )
   formData.append('speaker_count', options.speakerCount ? String(options.speakerCount) : '')
 
   return request(
@@ -146,9 +143,10 @@ export async function downloadMeetingReportHwp({
 
   const formData = new FormData()
   formData.append('template', templateFile)
-  formData.append('session_id', sessionId)
-  formData.append('room_name', roomName || '')
-  formData.append('output_format', outputFormat)
+  formData.append('sessionId', sessionId)
+  formData.append('roomName', roomName || '')
+  formData.append('outputFormat', outputFormat || 'hwp')
+  formData.append('useLlmFieldDetection', 'true')
 
   const res = await fetch(
     `${API_BASE_URL}/meeting-report-template/generate`,

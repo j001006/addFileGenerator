@@ -162,7 +162,7 @@ export default function FloatingMiniAssistant({
             </button>
 
             <div className="text-xs text-gray-500">
-              qwen2.5:3b
+              Qwen2.5:3B
             </div>
           </div>
 

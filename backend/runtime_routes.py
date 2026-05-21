@@ -766,7 +766,7 @@ class AIChatPayload(BaseModel):
     purpose: str = "chat"
 
 
-def call_ollama_simple(system_prompt: str, user_prompt: str, model: str = "qwen2.5:3b"):
+def call_ollama_simple(system_prompt: str, user_prompt: str, model: str = "Qwen2.5:3B"):
     import requests
 
     response = requests.post(
@@ -1291,7 +1291,7 @@ topic은 키워드 나열이 아니라 한 문장형 주제명으로 작성한�
 
     raw = ""
     try:
-        raw = call_ollama_simple(system_prompt, user_prompt, model="qwen2.5:3b")
+        raw = call_ollama_simple(system_prompt, user_prompt, model="Qwen2.5:3B")
         start = raw.find("{")
         end = raw.rfind("}")
         parsed = json.loads(raw[start:end + 1])

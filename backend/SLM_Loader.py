@@ -14,7 +14,7 @@ OLLAMA_GENERATE_URL = f'{OLLAMA_BASE_URL}/api/generate'
 OLLAMA_CHAT_URL = f'{OLLAMA_BASE_URL}/api/chat'
 OLLAMA_TAGS_URL = f'{OLLAMA_BASE_URL}/api/tags'
 
-QWEN_MODEL_NAME = os.getenv('QWEN_OLLAMA_MODEL_NAME', 'qwen2.5:3b')
+QWEN_MODEL_NAME = os.getenv('QWEN_OLLAMA_MODEL_NAME', 'Qwen2.5:3B')
 GEMMA_MODEL_NAME = os.getenv('GEMMA_MODEL_NAME', 'gemma3:27b')
 
 
@@ -82,7 +82,7 @@ def assert_ollama_model_exists(model_name: str) -> None:
 
 def resolve_model_name(model_name: str | None) -> str:
     normalized = (model_name or 'qwen').lower().strip()
-    if normalized in {'qwen', 'qwen2.5', 'qwen2.5-3b', 'qwen2.5:3b', 'general', 'default', 'realtime', 'live'}:
+    if normalized in {'qwen', 'qwen2.5', 'qwen2.5-3b', 'Qwen2.5:3B', 'general', 'default', 'realtime', 'live'}:
         return QWEN_MODEL_NAME
     if normalized in {'gemma', 'gemma3', 'gemma3:27b', 'report', 'analysis', 'meeting_report'}:
         return GEMMA_MODEL_NAME
@@ -243,7 +243,7 @@ def generate_gemma_response(user_text: str, max_new_tokens: int = 256, temperatu
 
 def generate_response_by_model(user_text: str, model_name: str = 'qwen', max_new_tokens: int = 256, temperature: float = 0.7, top_p: float = 0.9) -> str:
     normalized = (model_name or 'qwen').lower().strip()
-    if normalized in {'qwen', 'qwen2.5', 'qwen2.5-3b', 'qwen2.5:3b', 'general', 'default', 'realtime', 'live'}:
+    if normalized in {'qwen', 'qwen2.5', 'qwen2.5-3b', 'Qwen2.5:3B', 'general', 'default', 'realtime', 'live'}:
         return generate_slm_response(user_text, max_new_tokens, temperature, top_p)
     if normalized in {'gemma', 'gemma3', 'gemma3:27b', 'report', 'analysis', 'meeting_report'}:
         return generate_gemma_response(user_text, max_new_tokens, temperature, top_p)

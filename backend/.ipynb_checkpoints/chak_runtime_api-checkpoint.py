@@ -41,8 +41,8 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = DATA_DIR / "meeting_app.sqlite3"
 
-GENERAL_SLM_MODEL = os.environ.get("GENERAL_SLM_MODEL", "qwen2.5:3b")
-REALTIME_SLM_MODEL = os.environ.get("REALTIME_SLM_MODEL", "qwen2.5:3b")
+GENERAL_SLM_MODEL = os.environ.get("GENERAL_SLM_MODEL", "Qwen2.5:3B")
+REALTIME_SLM_MODEL = os.environ.get("REALTIME_SLM_MODEL", "Qwen2.5:3B")
 WHISPER_REALTIME_MODEL_NAME = os.environ.get("WHISPER_REALTIME_MODEL_NAME", "base")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 
@@ -1471,7 +1471,7 @@ def _runtime_transcribe_chunk(file_path: str, offset_sec: float = 0.0) -> str:
 
 
 def _runtime_call_ai(system_prompt: str, user_prompt: str, model: str = None) -> str:
-    model = model or globals().get("REALTIME_SLM_MODEL", "qwen2.5:3b")
+    model = model or globals().get("REALTIME_SLM_MODEL", "Qwen2.5:3B")
 
     try:
         return call_ollama_chat(model, system_prompt, user_prompt)

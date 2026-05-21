@@ -41,12 +41,12 @@ os.environ["OLLAMA_BASE_URL"] = env_or_config(
 
 os.environ["GENERAL_SLM_MODEL"] = env_or_config(
     "GENERAL_SLM_MODEL",
-    "qwen2.5:3b",
+    "Qwen2.5:3B",
 )
 
 os.environ["REALTIME_SLM_MODEL"] = env_or_config(
     "REALTIME_SLM_MODEL",
-    "qwen2.5:3b",
+    "Qwen2.5:3B",
 )
 
 os.environ["REPORT_SLM_MODEL"] = env_or_config(
@@ -56,7 +56,7 @@ os.environ["REPORT_SLM_MODEL"] = env_or_config(
 
 os.environ["QWEN_OLLAMA_MODEL_NAME"] = env_or_config(
     "QWEN_OLLAMA_MODEL_NAME",
-    "qwen2.5:3b",
+    "Qwen2.5:3B",
 )
 
 os.environ["GEMMA_MODEL_NAME"] = env_or_config(
@@ -529,9 +529,9 @@ def final_ai_chat(payload: FinalAIChatRequest):
     mode = (payload.mode or "general").lower().strip()
 
     if mode == "realtime":
-        model_name = os.getenv("REALTIME_SLM_MODEL", "qwen2.5:3b")
+        model_name = os.getenv("REALTIME_SLM_MODEL", "Qwen2.5:3B")
     else:
-        model_name = os.getenv("GENERAL_SLM_MODEL", "qwen2.5:3b")
+        model_name = os.getenv("GENERAL_SLM_MODEL", "Qwen2.5:3B")
 
     print(
         "[FINAL_AI_CHAT]",

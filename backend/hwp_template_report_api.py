@@ -72,9 +72,21 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 OUTPUT_ROOT = DATA_DIR / "filled_hwp_reports"
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-GEMMA_MODEL_NAME = os.getenv("GEMMA_MODEL_NAME", os.getenv("REPORT_SLM_MODEL", "gemma3:27b"))
+# HWP 양식 작성용 모델
+# 프로젝트 내부 SLM_Loader의 qwen alias를 우선 사용한다.
+HWP_REPORT_MODEL = (
+    os.getenv("HWP_REPORT_MODEL")
+    or os.getenv("REPORT_CHUNK_MODEL")
+    or os.getenv("REALTIME_SLM_MODEL")
+    or "Qwen2.5:3B"
+)
 
+try:
+    from SLM_Loader import generate_ollama_chat_response
+except Exception as e:
+    generate_ollama_chat_response = None
+    SLM_LOADER_IMPORT_ERROR = e
+    
 HWP_EXE_PATH = os.getenv(
     "HWP_EXE_PATH",
     r"C:\Program Files (x86)\Hnc\Office 2024\HOffice130\Bin\Hwp.exe",
@@ -241,19 +253,68 @@ def _format_sec(sec: float | int | None) -> str:
 
 
 def read_session_transcript(room_name: Optional[str], session_id: str) -> str:
-    """live_recordings.sqlite3/live_transcripts 테이블에서 STT 전체를 읽는다."""
+    """
+    현재 프로젝트의 실제 저장 구조를 우선 사용한다.
+
+    1순위: backend/data/meeting_app.sqlite3 의 transcript_lines
+    2순위: backend/data/{room}/sessions/{session_id}/live_recordings.sqlite3 의 live_transcripts
+    """
+    session_id = validate_session_id(session_id)
+
+    # ============================================================
+    # 1. 현재 실제 저장 구조: meeting_app.sqlite3 / transcript_lines
+    # ============================================================
+    meeting_app_db = DATA_DIR / "meeting_app.sqlite3"
+
+    if meeting_app_db.exists():
+        conn = sqlite3.connect(str(meeting_app_db))
+        conn.row_factory = sqlite3.Row
+
+        try:
+            rows = conn.execute(
+                """
+                SELECT speaker, start_sec, end_sec, text, created_at
+                FROM transcript_lines
+                WHERE session_id = ?
+                ORDER BY start_sec ASC, end_sec ASC, created_at ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        lines = []
+        for row in rows:
+            text = (row["text"] or "").strip()
+            if not text:
+                continue
+
+            speaker = row["speaker"] or "익명1"
+            start = _format_sec(row["start_sec"])
+            end = _format_sec(row["end_sec"] or row["start_sec"])
+            lines.append(f"[{start}~{end}] {speaker}: {text}")
+
+        if lines:
+            return "\n".join(lines).strip()
+
+    # ============================================================
+    # 2. 예전 구조 fallback: live_recordings.sqlite3 / live_transcripts
+    # ============================================================
     if room_name:
         db_path = get_live_db_path(room_name, session_id)
     else:
         db_path = find_live_db_path_by_session_id(session_id)
-        if db_path is None:
-            raise FileNotFoundError(f"session_id에 해당하는 live_recordings.sqlite3를 찾지 못했습니다: {session_id}")
 
-    if not db_path.exists():
-        raise FileNotFoundError(f"회의 STT DB가 없습니다: {db_path}")
+    if db_path is None or not db_path.exists():
+        raise FileNotFoundError(
+            "회의 STT를 찾지 못했습니다. "
+            f"meeting_app.sqlite3 transcript_lines와 live_recordings.sqlite3 모두 비어 있습니다. "
+            f"session_id={session_id}, room_name={room_name or ''}"
+        )
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
+
     try:
         rows = conn.execute(
             """
@@ -272,6 +333,7 @@ def read_session_transcript(room_name: Optional[str], session_id: str) -> str:
         text = (row["text"] or "").strip()
         if not text:
             continue
+
         speaker = row["speaker"] or "익명1"
         start = _format_sec(row["start_sec"])
         end = _format_sec(row["end_sec"] or row["start_sec"])
@@ -295,47 +357,48 @@ def extract_json_object(text: str) -> dict:
     return json.loads(cleaned[start : end + 1])
 
 
-def call_ollama_chat_json(
+def call_qwen_chat_json(
     system_prompt: str,
     user_prompt: str,
-    model_name: str = GEMMA_MODEL_NAME,
+    model_name: str = HWP_REPORT_MODEL,
     timeout: int = 900,
     temperature: float = 0.1,
     num_predict: int = 4096,
 ) -> dict:
-    payload = {
-        "model": model_name,
-        "stream": False,
-        "format": "json",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "options": {
-            "temperature": temperature,
-            "num_predict": num_predict,
-            "top_p": 0.9,
-            "repeat_penalty": 1.1,
-        },
-    }
-    res = requests.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload, timeout=timeout)
-    res.raise_for_status()
-    data = res.json()
-    content = (data.get("message") or {}).get("content", "").strip()
-    if not content:
-        content = data.get("response", "").strip()
-    if not content:
-        raise RuntimeError(f"Ollama 응답이 비어 있습니다: {data}")
-    return extract_json_object(content)
+    """
+    프로젝트 내부 SLM_Loader를 통해 Qwen/Ollama를 호출하고 JSON 객체로 파싱한다.
+    직접 requests.post('/api/chat')를 호출하지 않는다.
+    """
+    if generate_ollama_chat_response is None:
+        raise RuntimeError(
+            f"SLM_Loader.generate_ollama_chat_response import 실패: "
+            f"{SML_LOADER_IMPORT_ERROR if 'SML_LOADER_IMPORT_ERROR' in globals() else SLM_LOADER_IMPORT_ERROR}"
+        )
 
+    content = generate_ollama_chat_response(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        model_name=model_name,
+        max_new_tokens=num_predict,
+        temperature=temperature,
+        top_p=0.9,
+        format_json=True,
+    )
 
-def detect_fields_with_gemma(template_text: str) -> List[str]:
+    if not content or not str(content).strip():
+        raise RuntimeError("Qwen 응답이 비어 있습니다.")
+
+    return extract_json_object(str(content))
+
+def detect_fields_with_qwen(template_text: str) -> List[str]:
     system = """
 너는 HWP 회의요약본 양식에서 사용자가 채워야 하는 항목명을 추출하는 파서다.
 반드시 JSON 하나만 출력한다. 설명하지 마라.
 """.strip()
+
     user = f"""
 아래는 회의요약본 양식에서 추출한 텍스트다.
+
 사용자가 회의 내용을 기반으로 작성해야 하는 항목명만 추출하라.
 로고, 회사명, 고정 안내문, 문서번호, 페이지 번호처럼 채우는 항목이 아닌 것은 제외하라.
 
@@ -345,11 +408,50 @@ def detect_fields_with_gemma(template_text: str) -> List[str]:
 [양식 텍스트]
 {template_text[:12000]}
 """.strip()
-    data = call_ollama_chat_json(system, user, model_name=GEMMA_MODEL_NAME, num_predict=1024)
+
+    data = call_qwen_chat_json(
+        system,
+        user,
+        model_name=HWP_REPORT_MODEL,
+        num_predict=1024,
+        temperature=0.1,
+    )
+
     fields = data.get("fields", [])
     if not isinstance(fields, list):
         return []
+
     return normalize_fields([str(x).strip() for x in fields if str(x).strip()])
+
+def normalize_field_key(value: str) -> str:
+    """
+    필드명 비교용 정규화.
+    예:
+    '의결 사항(요약)' -> '의결사항요약'
+    '소집 및 발안자' -> '소집및발안자'
+    """
+    return re.sub(r"[^0-9a-zA-Z가-힣]", "", str(value or "")).lower()
+
+
+def get_value_by_fuzzy_key(data: dict, field: str) -> str:
+    """
+    Qwen이 JSON key를 살짝 다르게 내보내도 최대한 원래 필드와 매칭한다.
+    """
+    if field in data:
+        return data.get(field, "")
+
+    target = normalize_field_key(field)
+
+    for key, value in data.items():
+        if normalize_field_key(key) == target:
+            return value
+
+    for key, value in data.items():
+        nk = normalize_field_key(key)
+        if target in nk or nk in target:
+            return value
+
+    return ""
 
 
 def generate_field_values(fields: List[str], transcript: str, template_text: str = "") -> Dict[str, str]:
@@ -360,16 +462,19 @@ def generate_field_values(fields: List[str], transcript: str, template_text: str
 
     system = """
 너는 회사 공식 회의요약본을 작성하는 로컬 회의록 작성 AI다.
+
 규칙:
 1. 반드시 회의 STT에 근거해서만 작성한다.
 2. 모르는 사실은 만들지 않는다.
 3. 각 항목은 공식 문서체 한국어로 작성한다.
 4. 출력은 반드시 JSON 하나만 한다.
-5. JSON key는 사용자가 준 항목명과 정확히 같아야 한다.
+5. JSON key는 사용자가 준 항목명과 최대한 정확히 일치시킨다.
 6. 값은 문자열만 사용한다. 배열/객체를 값으로 쓰지 않는다.
+7. 내용이 불확실한 항목도 빈 문자열로 두지 말고, STT에서 추론 가능한 최소 내용을 작성한다.
 """.strip()
 
     schema_example = {field: "작성 내용" for field in fields}
+
     user = f"""
 아래 회의 STT를 바탕으로 회의요약본 양식의 각 항목을 작성하라.
 
@@ -379,6 +484,14 @@ def generate_field_values(fields: List[str], transcript: str, template_text: str
 [출력 JSON 예시]
 {json.dumps(schema_example, ensure_ascii=False, indent=2)}
 
+[작성 지침]
+- 부서명: STT에서 명확하지 않으면 "미기재"라고 작성한다.
+- 건명: 회의의 핵심 주제를 한 줄 제목으로 작성한다.
+- 장소: STT에서 명확하지 않으면 "미기재"라고 작성한다.
+- 소집 및 발안자: STT에서 명확하지 않으면 "미기재"라고 작성한다.
+- 의결 사항 또는 요약: 결정 사항, 논의 결과, 후속 조치를 공식 문서체로 요약한다.
+- 참석자: STT에서 명확하지 않으면 "미기재"라고 작성한다.
+
 [양식 전체 텍스트 참고]
 {template_text[:5000] if template_text else "(없음)"}
 
@@ -386,20 +499,35 @@ def generate_field_values(fields: List[str], transcript: str, template_text: str
 {transcript[-30000:]}
 """.strip()
 
-    data = call_ollama_chat_json(system, user, model_name=GEMMA_MODEL_NAME, num_predict=4096)
+    data = call_qwen_chat_json(
+        system,
+        user,
+        model_name=HWP_REPORT_MODEL,
+        num_predict=4096,
+        temperature=0.1,
+    )
 
     values: Dict[str, str] = {}
+
     for field in fields:
-        value = data.get(field, "")
+        value = get_value_by_fuzzy_key(data, field)
+
         if isinstance(value, (list, tuple)):
             value = "\n".join(str(x) for x in value)
         elif isinstance(value, dict):
             value = json.dumps(value, ensure_ascii=False)
         else:
             value = str(value or "")
-        values[field] = value.strip()
-    return values
 
+        values[field] = value.strip()
+
+    non_empty_count = sum(1 for v in values.values() if v.strip())
+    if non_empty_count == 0:
+        raise RuntimeError(
+            f"Qwen이 양식 항목 값을 생성하지 못했습니다. fields={fields}, raw={data}"
+        )
+
+    return values
 
 # ============================================================
 # HWPX 파싱/수정
@@ -511,11 +639,19 @@ def is_blank_like(text: str) -> bool:
 
 def replace_placeholders(paragraphs: List[ParagraphRef], field_values: Dict[str, str]) -> int:
     replaced = 0
+
     for ref in paragraphs:
         for node in ref.text_nodes:
             original = node.text or ""
             updated = original
+
             for field, value in field_values.items():
+                value = str(value or "").strip()
+
+                # 빈 값이면 placeholder를 지우지 않는다.
+                if not value:
+                    continue
+
                 placeholder_candidates = [
                     "{{" + field + "}}",
                     "{{ " + field + " }}",
@@ -524,14 +660,16 @@ def replace_placeholders(paragraphs: List[ParagraphRef], field_values: Dict[str,
                     "${" + field + "}",
                     "${ " + field + " }",
                 ]
+
                 for ph in placeholder_candidates:
                     if ph in updated:
                         updated = updated.replace(ph, value)
+
             if updated != original:
                 node.text = updated
                 replaced += 1
-    return replaced
 
+    return replaced
 
 def field_in_text(field: str, text: str) -> bool:
     compact_field = re.sub(r"\s+", "", field).lower()
@@ -652,11 +790,11 @@ def determine_fields(template_text: str, use_llm_field_detection: bool = True) -
 
     if use_llm_field_detection:
         try:
-            fields = detect_fields_with_gemma(template_text)
+            fields = detect_fields_with_qwen(template_text)
             if fields:
                 return fields
         except Exception as e:
-            print(f"[WARN] GEMMA 필드 감지 실패, 휴리스틱으로 전환: {e}")
+            print(f"[WARN] QWEN 필드 감지 실패, 휴리스틱으로 전환: {e}")
 
     return detect_fields_heuristically(template_text)
 
@@ -740,7 +878,7 @@ def generate_report_from_hwp_template(
         "changedCount": changed,
         "outputPath": str(final_path),
         "outputHwpxPath": str(output_hwpx),
-        "model": GEMMA_MODEL_NAME,
+        "model": HWP_REPORT_MODEL,
     }
 
 

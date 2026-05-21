@@ -29,7 +29,7 @@ except Exception:
     ffmpeg_to_wav_16k_mono = None
     call_ollama_chat = None
     maybe_web_search = None
-    REALTIME_SLM_MODEL = 'qwen2.5:3b'
+    REALTIME_SLM_MODEL = 'Qwen2.5:3B'
 
 try:
     import torch
@@ -55,7 +55,7 @@ DB_PATH = DATA_DIR / 'meeting_app.sqlite3'
 OUTPUT_ROOT = DATA_DIR / 'meeting_outputs'
 
 REPORT_SLM_MODEL = os.getenv('REPORT_SLM_MODEL', 'gemma3:27b')
-REPORT_CHUNK_MODEL = os.getenv('REPORT_CHUNK_MODEL', REALTIME_SLM_MODEL or 'qwen2.5:3b')
+REPORT_CHUNK_MODEL = os.getenv('REPORT_CHUNK_MODEL', REALTIME_SLM_MODEL or 'Qwen2.5:3B')
 DIARIZATION_MODEL = os.getenv('DIARIZATION_MODEL', 'pyannote/speaker-diarization-community-1')
 DIARIZATION_DEFAULT = os.getenv('DIARIZATION_ENABLED', 'false')
 

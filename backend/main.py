@@ -1,3 +1,4 @@
+print("[HWP_TEMPLATE_REPORT_API] imported:", __file__)
 import os
 from pathlib import Path
 from typing import Optional as FinalOptional
@@ -9,6 +10,12 @@ from fastapi import HTTPException as FinalHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel as FinalBaseModel
 from starlette.middleware.sessions import SessionMiddleware
+try:
+    from hwp_template_report_api import router as hwp_template_report_router
+    print("[HWP_TEMPLATE_REPORT] import success")
+except Exception as e:
+    hwp_template_report_router = None
+    print(f"[WARN] hwp_template_report_api import failed: {e}")
 
 import app_config
 
@@ -41,12 +48,12 @@ os.environ["OLLAMA_BASE_URL"] = env_or_config(
 
 os.environ["GENERAL_SLM_MODEL"] = env_or_config(
     "GENERAL_SLM_MODEL",
-    "qwen2.5:3b",
+    "Qwen2.5:3B",
 )
 
 os.environ["REALTIME_SLM_MODEL"] = env_or_config(
     "REALTIME_SLM_MODEL",
-    "qwen2.5:3b",
+    "Qwen2.5:3B",
 )
 
 os.environ["REPORT_SLM_MODEL"] = env_or_config(
@@ -56,7 +63,7 @@ os.environ["REPORT_SLM_MODEL"] = env_or_config(
 
 os.environ["QWEN_OLLAMA_MODEL_NAME"] = env_or_config(
     "QWEN_OLLAMA_MODEL_NAME",
-    "qwen2.5:3b",
+    "Qwen2.5:3B",
 )
 
 os.environ["GEMMA_MODEL_NAME"] = env_or_config(
@@ -108,6 +115,7 @@ os.environ["SERPAPI_LOCATION"] = env_or_config(
 # ============================================================
 # Router imports
 # ============================================================
+
 try:
     from SLM_Loader import router as slm_router
 except Exception as e:
@@ -299,6 +307,13 @@ def base_health():
 # ============================================================
 # Include routers
 # ============================================================
+if hwp_template_report_router is not None:
+    app.include_router(hwp_template_report_router)
+    print("[HWP_TEMPLATE_REPORT] router loaded")
+else:
+    print("[HWP_TEMPLATE_REPORT] router not loaded")
+
+
 if auth_router is not None:
     app.include_router(auth_router)
 
@@ -538,9 +553,9 @@ def final_ai_chat(payload: FinalAIChatRequest):
     mode = (payload.mode or "general").lower().strip()
 
     if mode == "realtime":
-        model_name = os.getenv("REALTIME_SLM_MODEL", "qwen2.5:3b")
+        model_name = os.getenv("REALTIME_SLM_MODEL", "Qwen2.5:3B")
     else:
-        model_name = os.getenv("GENERAL_SLM_MODEL", "qwen2.5:3b")
+        model_name = os.getenv("GENERAL_SLM_MODEL", "Qwen2.5:3B")
 
     print(
         "[FINAL_AI_CHAT]",
@@ -613,3 +628,30 @@ def final_debug_web_search(q: str = "한림대학교 위치"):
         "resultLength": len(result or ""),
         "resultPreview": (result or "")[:2000],
     }
+    
+for route in app.routes:
+    path = getattr(route, "path", "")
+    methods = getattr(route, "methods", "")
+    if "meeting-report-template" in path:
+        print("[ROUTE CHECK]", methods, path)
+        
+# ============================================================
+# HWP 회의요약본 양식 다운로드 API 등록
+# 반드시 main.py 맨 아래쪽에 둔다.
+# ============================================================
+try:
+    from hwp_template_report_api import router as hwp_template_report_router
+
+    app.include_router(hwp_template_report_router)
+    print("[HWP_TEMPLATE_REPORT] router included")
+
+except Exception as e:
+    print(f"[HWP_TEMPLATE_REPORT] router include failed: {e}")
+
+
+# 라우터 등록 확인용
+for route in app.routes:
+    path = getattr(route, "path", "")
+    methods = getattr(route, "methods", "")
+    if "meeting-report-template" in path:
+        print("[ROUTE CHECK]", methods, path)

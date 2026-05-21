@@ -27,7 +27,7 @@ except Exception:
     ffmpeg_to_wav_16k_mono = None
     call_ollama_chat = None
     maybe_web_search = None
-    REALTIME_SLM_MODEL = "qwen2.5:3b"
+    REALTIME_SLM_MODEL = "Qwen2.5:3B"
 
 
 router = APIRouter(prefix="/meeting-report", tags=["Meeting Report"])
