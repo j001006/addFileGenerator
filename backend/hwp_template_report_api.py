@@ -390,6 +390,35 @@ def call_qwen_chat_json(
 
     return extract_json_object(str(content))
 
+def call_qwen_chat_text(
+    system_prompt: str,
+    user_prompt: str,
+    model_name: str = HWP_REPORT_MODEL,
+    temperature: float = 0.0,
+    num_predict: int = 1024,
+) -> str:
+    """
+    Qwen에게 JSON이 아니라 일반 텍스트 답변을 요청한다.
+    HWP 필드값 생성은 JSON key 매칭보다 필드별 텍스트 생성이 안정적이다.
+    """
+    if generate_ollama_chat_response is None:
+        raise RuntimeError(
+            f"SLM_Loader.generate_ollama_chat_response import 실패: "
+            f"{SML_LOADER_IMPORT_ERROR if 'SML_LOADER_IMPORT_ERROR' in globals() else SLM_LOADER_IMPORT_ERROR}"
+        )
+
+    content = generate_ollama_chat_response(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        model_name=model_name,
+        max_new_tokens=num_predict,
+        temperature=temperature,
+        top_p=0.9,
+        format_json=False,
+    )
+
+    return str(content or "").strip()
+
 def detect_fields_with_qwen(template_text: str) -> List[str]:
     system = """
 너는 HWP 회의요약본 양식에서 사용자가 채워야 하는 항목명을 추출하는 파서다.
@@ -453,79 +482,359 @@ def get_value_by_fuzzy_key(data: dict, field: str) -> str:
 
     return ""
 
+def clean_transcript_for_document(transcript: str) -> str:
+    """
+    HWP fallback에 STT 원문이 그대로 들어가지 않도록
+    시간표시, 화자표시, 너무 짧은 발화를 제거한다.
+    """
+    cleaned_lines = []
 
-def generate_field_values(fields: List[str], transcript: str, template_text: str = "") -> Dict[str, str]:
-    if not fields:
-        raise ValueError("채울 필드가 없습니다.")
-    if not transcript:
-        raise ValueError("회의 transcript가 비어 있습니다.")
+    for line in str(transcript or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
 
-    system = """
-너는 회사 공식 회의요약본을 작성하는 로컬 회의록 작성 AI다.
+        # [00:01~00:03] 제거
+        line = re.sub(r"\[\d{1,2}:\d{2}(?::\d{2})?\s*~\s*\d{1,2}:\d{2}(?::\d{2})?\]", "", line)
 
-규칙:
-1. 반드시 회의 STT에 근거해서만 작성한다.
-2. 모르는 사실은 만들지 않는다.
-3. 각 항목은 공식 문서체 한국어로 작성한다.
-4. 출력은 반드시 JSON 하나만 한다.
-5. JSON key는 사용자가 준 항목명과 최대한 정확히 일치시킨다.
-6. 값은 문자열만 사용한다. 배열/객체를 값으로 쓰지 않는다.
-7. 내용이 불확실한 항목도 빈 문자열로 두지 말고, STT에서 추론 가능한 최소 내용을 작성한다.
-""".strip()
+        # 익명1: 제거
+        line = re.sub(r"^\s*익명\d+\s*:\s*", "", line)
 
-    schema_example = {field: "작성 내용" for field in fields}
+        # 너무 짧거나 의미 없는 발화 제거
+        if len(line) < 8:
+            continue
+        if line in {"어...", "음...", "네", "아", "어"}:
+            continue
 
-    user = f"""
-아래 회의 STT를 바탕으로 회의요약본 양식의 각 항목을 작성하라.
+        cleaned_lines.append(line)
 
-[양식 항목]
-{json.dumps(fields, ensure_ascii=False)}
+    return "\n".join(cleaned_lines)
 
-[출력 JSON 예시]
-{json.dumps(schema_example, ensure_ascii=False, indent=2)}
 
-[작성 지침]
-- 부서명: STT에서 명확하지 않으면 "미기재"라고 작성한다.
-- 건명: 회의의 핵심 주제를 한 줄 제목으로 작성한다.
-- 장소: STT에서 명확하지 않으면 "미기재"라고 작성한다.
-- 소집 및 발안자: STT에서 명확하지 않으면 "미기재"라고 작성한다.
-- 의결 사항 또는 요약: 결정 사항, 논의 결과, 후속 조치를 공식 문서체로 요약한다.
-- 참석자: STT에서 명확하지 않으면 "미기재"라고 작성한다.
+def simple_fallback_summary(transcript: str, max_items: int = 5) -> str:
+    """
+    Qwen이 실패했을 때 의결 사항 칸에 넣을 최소 요약.
+    원문 전체를 넣지 않고, 의미 있는 문장 몇 개만 공식 문서체처럼 정리한다.
+    """
+    cleaned = clean_transcript_for_document(transcript)
+    if not cleaned.strip():
+        return "회의 내용이 명확히 기록되지 않아 세부 의결 사항은 미기재함."
 
-[양식 전체 텍스트 참고]
-{template_text[:5000] if template_text else "(없음)"}
+    sentences = re.split(r"(?<=[.!?。])\s+|\n+", cleaned)
+    sentences = [s.strip() for s in sentences if len(s.strip()) >= 10]
 
-[회의 STT]
-{transcript[-30000:]}
-""".strip()
+    selected = sentences[:max_items]
 
-    data = call_qwen_chat_json(
-        system,
-        user,
-        model_name=HWP_REPORT_MODEL,
-        num_predict=4096,
-        temperature=0.1,
-    )
+    if not selected:
+        return cleaned[:500]
+
+    return "\n".join(f"- {s[:180]}" for s in selected)
+
+
+def build_fallback_field_values(fields: List[str], transcript: str) -> Dict[str, str]:
+    """
+    Qwen이 필드명과 정확히 맞는 JSON을 만들지 못했을 때도
+    HWP 생성이 실패하지 않도록 최소값을 채우는 fallback.
+    """
+    summary = simple_fallback_summary(transcript)
 
     values: Dict[str, str] = {}
 
     for field in fields:
-        value = get_value_by_fuzzy_key(data, field)
+        key = normalize_field_key(field)
 
-        if isinstance(value, (list, tuple)):
-            value = "\n".join(str(x) for x in value)
-        elif isinstance(value, dict):
-            value = json.dumps(value, ensure_ascii=False)
+        if "부서" in key:
+            values[field] = "미기재"
+
+        elif "장소" in key:
+            values[field] = "미기재"
+
+        elif "소집" in key or "발안자" in key or "작성자" in key:
+            values[field] = "미기재"
+
+        elif "건명" in key or "제목" in key or "회의명" in key:
+            values[field] = "회의 내용 기반 요약"
+
+        elif "의결" in key or "요약" in key or "내용" in key or "결정" in key:
+            values[field] = summary
+
+        elif "참석" in key:
+            values[field] = "미기재"
+
         else:
-            value = str(value or "")
+            values[field] = summary
 
-        values[field] = value.strip()
+    return values
 
-    non_empty_count = sum(1 for v in values.values() if v.strip())
-    if non_empty_count == 0:
-        raise RuntimeError(
-            f"Qwen이 양식 항목 값을 생성하지 못했습니다. fields={fields}, raw={data}"
-        )
+def clean_qwen_field_answer(text: str) -> str:
+    """
+    Qwen 응답에서 코드블록, 따옴표, 이상한 JSON 대화 구조를 제거한다.
+    """
+    raw = str(text or "").strip()
+
+    if not raw:
+        return ""
+
+    raw = re.sub(r"^```(?:json)?", "", raw).strip()
+    raw = re.sub(r"```$", "", raw).strip()
+
+    # Qwen이 또 user/system/assistant JSON을 만들면 해당 응답은 버린다.
+    try:
+        obj = extract_json_object(raw)
+        if isinstance(obj, dict):
+            bad_keys = {"user", "system", "assistant", "responses", "questions", "instructions"}
+            if any(k in obj for k in bad_keys):
+                return ""
+
+            # 혹시 {"answer": "..."} 형태면 answer만 사용
+            for key in ["answer", "value", "content", "text", "result"]:
+                if key in obj and isinstance(obj[key], str):
+                    return obj[key].strip()
+
+            # 문자열 값이 하나만 있으면 그 값 사용
+            string_values = [v.strip() for v in obj.values() if isinstance(v, str) and v.strip()]
+            if len(string_values) == 1:
+                return string_values[0]
+
+    except Exception:
+        pass
+
+    raw = raw.strip().strip('"').strip("'").strip()
+
+    # 불필요한 접두어 제거
+    raw = re.sub(r"^(답변|작성 내용|결과|요약)\s*[:：]\s*", "", raw).strip()
+
+    return raw
+
+
+def build_field_fallback_value(field: str, transcript: str) -> str:
+    """
+    Qwen이 특정 필드 생성을 실패했을 때 필드별 최소값을 만든다.
+    """
+    key = normalize_field_key(field)
+
+    cleaned = clean_transcript_for_document(transcript)
+    summary = simple_fallback_summary(transcript)
+
+    if "부서" in key:
+        return "미기재"
+
+    if "장소" in key:
+        return "미기재"
+
+    if "소집" in key or "발안자" in key or "작성자" in key:
+        return "미기재"
+
+    if "건명" in key or "제목" in key or "회의명" in key:
+        # 너무 긴 STT가 제목으로 들어가지 않도록 고정된 최소 제목 사용
+        if "충전" in cleaned:
+            return "충전 관련 회의"
+        if "시험" in cleaned or "세미나" in cleaned:
+            return "시험 준비 및 세미나 일정 관련 회의"
+        return "회의 내용 기반 요약"
+
+    if "참석" in key:
+        return "미기재"
+
+    if "의결" in key or "요약" in key or "내용" in key or "결정" in key:
+        return summary
+
+    return summary
+
+def force_field_value_by_type(field: str, value: str, transcript: str) -> str:
+    """
+    Qwen이 필드 성격에 맞지 않는 값을 생성했을 때 강제로 보정한다.
+    부서명/장소/소집자 같은 메타데이터 칸에 회의 요약이 들어가는 문제를 막는다.
+    """
+    key = normalize_field_key(field)
+    value = str(value or "").strip()
+
+    # Qwen이 만든 불필요한 마크다운/항목기호 제거
+    value = re.sub(r"^[-•]\s*", "", value).strip()
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+
+    # 1. 부서명: STT에 명확한 부서명이 없으면 미기재
+    if "부서" in key:
+        # 회의 STT에서 부서명이 명시되는 경우만 인정
+        m = re.search(r"(부서명|부서)\s*[:：]\s*([가-힣A-Za-z0-9\s]{2,30})", transcript or "")
+        if m:
+            return m.group(2).strip()[:30]
+        return "미기재"
+
+    # 2. 장소: STT에 명확한 장소가 없으면 미기재
+    if "장소" in key:
+        m = re.search(r"(장소|회의장소)\s*[:：]\s*([가-힣A-Za-z0-9\s]{2,40})", transcript or "")
+        if m:
+            return m.group(2).strip()[:40]
+        return "미기재"
+
+    # 3. 소집 및 발안자: STT에 명확한 이름이 없으면 미기재
+    if "소집" in key or "발안자" in key or "작성자" in key:
+        m = re.search(r"(소집자|발안자|작성자)\s*[:：]\s*([가-힣A-Za-z0-9\s]{2,30})", transcript or "")
+        if m:
+            return m.group(2).strip()[:30]
+        return "미기재"
+
+    # 4. 건명/제목: 무조건 한 줄만 허용
+    if "건명" in key or "제목" in key or "회의명" in key:
+        one_line = re.sub(r"\s+", " ", value).strip()
+        one_line = re.sub(r"^[-•]\s*", "", one_line).strip()
+
+        # Qwen이 요약문을 길게 넣으면 fallback 제목으로 대체
+        if not one_line or len(one_line) > 60 or "\n" in value:
+            cleaned = clean_transcript_for_document(transcript)
+            if "시험" in cleaned and "세미나" in cleaned:
+                return "시험 준비 및 세미나 일정 관련 회의"
+            if "시각화" in cleaned:
+                return "시각화 기능 개선 관련 회의"
+            if "충전" in cleaned:
+                return "충전 상태 확인 관련 회의"
+            return "회의 내용 기반 요약"
+
+        return one_line[:60]
+
+    # 5. 의결/요약/내용: 여러 줄 허용
+    if "의결" in key or "요약" in key or "내용" in key or "결정" in key:
+        if not value:
+            return simple_fallback_summary(transcript)
+
+        # 너무 긴 경우 잘라냄
+        lines = [line.strip() for line in value.splitlines() if line.strip()]
+        lines = lines[:6]
+
+        if not lines:
+            return simple_fallback_summary(transcript)
+
+        return "\n".join(lines)[:1200]
+
+    # 6. 기타 필드
+    if not value:
+        return "미기재"
+
+    return value[:500]
+
+def generate_field_values(
+    fields: List[str],
+    transcript: str,
+    template_text: str = "",
+    user_prompt: str = "",
+) -> Dict[str, str]:
+    """
+    기존 방식:
+    - Qwen에게 전체 필드 JSON을 한 번에 요청
+    - Qwen이 key를 못 맞추면 실패
+
+    수정 방식:
+    - 필드 하나씩 Qwen에게 plain text로 요청
+    - JSON key 매칭 문제 제거
+    - 실패한 필드만 fallback 사용
+    """
+    if not fields:
+            raise ValueError("채울 필드가 없습니다.")
+    if not transcript:
+        raise ValueError("회의 transcript가 비어 있습니다.")
+
+    user_prompt = str(user_prompt or "").strip()[:2000]
+    extra_instruction = user_prompt if user_prompt else "없음"
+
+    values: Dict[str, str] = {}
+
+    for field in fields:
+        key = normalize_field_key(field)
+
+        system = """
+너는 회사 공식 회의요약본을 작성하는 로컬 회의록 작성 AI다.
+
+규칙:
+- 사용자가 요청한 항목 하나에 들어갈 내용만 작성한다.
+- JSON을 출력하지 않는다.
+- 마크다운을 출력하지 않는다.
+- 코드블록을 출력하지 않는다.
+- 항목명은 반복하지 않는다.
+- 회의 STT에 없는 사실은 만들지 않는다.
+- 알 수 없는 값은 "미기재"라고 쓴다.
+- 공식 문서체 한국어로 작성한다.
+""".strip()
+
+        if "부서" in key:
+            instruction = '부서명을 작성하라. STT에 명확한 부서명이 없으면 "미기재"라고만 작성하라.'
+            max_tokens = 80
+
+        elif "건명" in key or "제목" in key or "회의명" in key:
+            instruction = "회의의 핵심 주제를 20자 내외의 한 줄 제목으로 작성하라."
+            max_tokens = 120
+
+        elif "장소" in key:
+            instruction = '회의 장소를 작성하라. STT에 명확한 장소가 없으면 "미기재"라고만 작성하라.'
+            max_tokens = 80
+
+        elif "소집" in key or "발안자" in key or "작성자" in key:
+            instruction = '소집 및 발안자를 작성하라. STT에 명확한 인물이 없으면 "미기재"라고만 작성하라.'
+            max_tokens = 100
+
+        elif "참석" in key:
+            instruction = '참석자를 작성하라. STT에 명확한 참석자가 없으면 "미기재"라고만 작성하라.'
+            max_tokens = 120
+
+        elif "의결" in key or "요약" in key or "내용" in key or "결정" in key:
+            instruction = """
+회의의 의결 사항 또는 요약을 작성하라.
+단순 STT 원문을 복사하지 말고, 결정 사항/논의 결과/후속 조치를 3~5개 문장 또는 항목으로 정리하라.
+""".strip()
+            max_tokens = 700
+
+        else:
+            instruction = f'"{field}" 항목에 들어갈 내용을 회의 STT 기반으로 작성하라.'
+            max_tokens = 400
+
+        user = f"""
+작성할 항목명:
+{field}
+
+작성 지시:
+{instruction}
+
+사용자 추가 작성 지시:
+{extra_instruction}
+
+사용자 추가 작성 지시 반영 규칙:
+- 위 지시가 "없음"이 아니면 문체, 강조점, 작성 방향에 반영한다.
+- 단, 회의 STT에 없는 사실을 새로 만들면 안 된다.
+- 사용자 지시가 "없음"이면 기존 방식대로 작성한다.
+
+양식 전체 텍스트 참고:
+{template_text[:2500] if template_text else "(없음)"}
+
+회의 STT:
+{transcript[-16000:]}
+
+위 항목에 들어갈 내용만 출력하라.
+""".strip()
+
+        try:
+            raw = call_qwen_chat_text(
+                system,
+                user,
+                model_name=HWP_REPORT_MODEL,
+                num_predict=max_tokens,
+                temperature=0.0,
+            )
+            value = clean_qwen_field_answer(raw)
+        except Exception as e:
+            print(f"[WARN] Qwen 필드 생성 실패 field={field}: {e}")
+            value = ""
+
+        if not value:
+            value = build_field_fallback_value(field, transcript)
+
+        # 너무 긴 값 방지
+        if "의결" in key or "요약" in key or "내용" in key or "결정" in key:
+            value = value[:1200]
+        else:
+            value = value[:180]
+
+        value = force_field_value_by_type(field, value, transcript)
+        values[field] = value.strip() or "미기재"
 
     return values
 
@@ -806,6 +1115,7 @@ def generate_report_from_hwp_template(
     output_format: str = "hwp",
     output_dir: str | Path | None = None,
     use_llm_field_detection: bool = True,
+    user_prompt: str = "",
 ) -> Dict[str, Any]:
     """
     HWP/HWPX 양식 + 회의 세션 STT → 채워진 회의요약본 생성.
@@ -844,18 +1154,26 @@ def generate_report_from_hwp_template(
                 "양식에 {{회의 제목}}, {{회의 내용}} 같은 placeholder를 넣으면 가장 안정적입니다."
             )
 
-        field_values = generate_field_values(fields, transcript, template_text=template_text)
+        field_values = generate_field_values(
+            fields,
+            transcript,
+            template_text=template_text,
+            user_prompt=user_prompt,
+        )
 
         changed = replace_placeholders(paragraphs, field_values)
-        if changed == 0:
+
+        # 표 양식에서는 label proximity 방식이 잘못된 칸에 값을 넣을 수 있으므로 기본적으로 막는다.
+        # 꼭 기존 방식도 쓰고 싶으면 환경변수 HWP_ALLOW_LABEL_PROXIMITY=1 일 때만 허용한다.
+        if changed == 0 and os.getenv("HWP_ALLOW_LABEL_PROXIMITY", "0") == "1":
             changed = fill_by_label_proximity(paragraphs, field_values)
 
         if changed == 0:
             raise RuntimeError(
-                "양식 항목은 감지했지만 실제 HWPX 위치에 내용을 삽입하지 못했습니다. "
-                "라벨 다음 칸에 빈 텍스트 영역을 만들거나 {{항목명}} placeholder를 넣어 주세요."
+                "양식에 내용을 넣을 정확한 위치를 찾지 못했습니다. "
+                "HWP 양식의 입력 위치에 {{부서명}}, {{건명}}, {{장소}}, "
+                "{{소집 및 발안자}}, {{의결 사항(요약)}} 같은 placeholder를 넣어 주세요."
             )
-
         write_xml_trees(trees)
 
         stem = template_path.stem
@@ -890,12 +1208,13 @@ if APIRouter is not None:
     router = APIRouter(prefix="/meeting-report-template", tags=["Meeting Report Template"])
 
     @router.post("/generate")
-    async def generate_template_report_api(
+    async def generate_meeting_report_template(
         template: UploadFile = File(...),
         sessionId: str = Form(...),
         roomName: str = Form(""),
         outputFormat: str = Form("hwp"),
         useLlmFieldDetection: bool = Form(True),
+        userPrompt: str = Form(""),
     ):
         """
         multipart/form-data:
@@ -924,6 +1243,7 @@ if APIRouter is not None:
                 output_format=outputFormat,
                 output_dir=OUTPUT_ROOT / req_id,
                 use_llm_field_detection=useLlmFieldDetection,
+                user_prompt=userPrompt,
             )
             output_path = Path(result["outputPath"])
             if not output_path.exists():

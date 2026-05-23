@@ -132,6 +132,7 @@ export async function downloadMeetingReportHwp({
   roomName,
   templateFile,
   outputFormat = 'hwp',
+  userPrompt = '',
 }) {
   if (!sessionId) {
     throw new Error('sessionId가 없습니다.')
@@ -147,6 +148,7 @@ export async function downloadMeetingReportHwp({
   formData.append('roomName', roomName || '')
   formData.append('outputFormat', outputFormat || 'hwp')
   formData.append('useLlmFieldDetection', 'true')
+  formData.append('userPrompt', userPrompt || '')
 
   const res = await fetch(
     `${API_BASE_URL}/meeting-report-template/generate`,
